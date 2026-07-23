@@ -68,9 +68,27 @@ def print_summary(df: pd.DataFrame) -> None:
     print(df['star_rating'].value_counts(dropna=False).sort_index())
 
 
-def format_duration(minutes: float) -> str:
-    if pd.isna(minutes) or minutes <= 0:
+def format_duration(duration_value: object) -> str:
+    if pd.isna(duration_value):
         return 'Unknown'
+
+    if isinstance(duration_value, str):
+        duration_text = duration_value.strip()
+        if not duration_text:
+            return 'Unknown'
+        if re.fullmatch(r'\d+', duration_text):
+            minutes = float(duration_text)
+        else:
+            minutes = parse_duration(duration_text)
+    else:
+        try:
+            minutes = float(duration_value)
+        except (TypeError, ValueError):
+            minutes = parse_duration(str(duration_value))
+
+    if pd.isna(minutes) or not np.isfinite(minutes) or minutes <= 0:
+        return 'Unknown'
+
     hours = int(minutes // 60)
     mins = int(minutes % 60)
     if hours > 0:
@@ -90,13 +108,40 @@ def recommend_high_rating_by_language(df: pd.DataFrame, language: str, max_each_
 
     candidates = candidates.dropna(subset=['time'])
     if candidates.empty:
-        candidates = filtered.copy()
+        return pd.DataFrame()
 
-    short = candidates[candidates['time'].str.contains('min') & candidates['time'].str.contains('min').str.extract(r'(\d+)').astype(int) < 180].nlargest(max_each_bucket, 'rating_count')
-    medium = candidates[(candidates['time'].str.contains('min')) & (candidates['time'].str.contains('min').str.extract(r'(\d+)').astype(int) >= 180) & (candidates['time'].str.contains('min').str.extract(r'(\d+)').astype(int) < 420)].nlargest(max_each_bucket, 'rating_count')
-    long = candidates[candidates['time'].str.contains('min') & candidates['time'].str.contains('min').str.extract(r'(\d+)').astype(int) >= 420].nlargest(max_each_bucket, 'rating_count')
+    # Extract numeric values from time column safely
+    def extract_minutes(time_str):
+        try:
+            if pd.isna(time_str):
+                return np.nan
+            time_str = str(time_str).strip().lower()
+            # Try to extract all numbers
+            numbers = re.findall(r'(\d+)', time_str)
+            if not numbers:
+                return np.nan
+            # If it contains 'hr', first number is hours
+            if 'hr' in time_str:
+                hours = int(numbers[0])
+                minutes = int(numbers[1]) if len(numbers) > 1 else 0
+                return hours * 60 + minutes
+            # Otherwise assume it's minutes
+            return int(numbers[0])
+        except:
+            return np.nan
 
-    results = pd.concat([short, medium, long]).drop_duplicates().sort_values(['time', 'star_rating', 'rating_count'], ascending=[True, False, False])
+    candidates['duration_minutes'] = candidates['time'].apply(extract_minutes)
+    candidates = candidates.dropna(subset=['duration_minutes'])
+    
+    if candidates.empty:
+        return pd.DataFrame()
+
+    # Categorize by duration
+    short = candidates[candidates['duration_minutes'] < 180].nlargest(max_each_bucket, 'rating_count')
+    medium = candidates[(candidates['duration_minutes'] >= 180) & (candidates['duration_minutes'] < 420)].nlargest(max_each_bucket, 'rating_count')
+    long = candidates[candidates['duration_minutes'] >= 420].nlargest(max_each_bucket, 'rating_count')
+
+    results = pd.concat([short, medium, long]).drop_duplicates().sort_values(['star_rating', 'rating_count'], ascending=[False, False])
     return results
 
 
@@ -169,6 +214,13 @@ def build_pipeline() -> Pipeline:
 
 
 def evaluate_models(X: pd.DataFrame, y: pd.Series) -> dict[str, dict[str, float]]:
+    """Train and compare several classifiers for the rating prediction task.
+
+    The selected models represent different learning approaches:
+    - Logistic Regression is a simple and interpretable baseline.
+    - Random Forest captures non-linear relationships and handles noisy data well.
+    - Gradient Boosting often performs strongly on tabular data by improving weak learners step by step.
+    """
     if len(X) == 0 or len(y) == 0:
         print('No data available for model evaluation')
         return {}
@@ -221,7 +273,7 @@ def compare_cleaned_vs_uncleaned(raw_df: pd.DataFrame, clean_df: pd.DataFrame) -
     raw_X, raw_y = prepare_model_data(raw_df)
 
     print('\n=== Model comparison: cleaned vs uncleaned ===')
-    print('Cleaning here means full data cleaning plus feature extraction.')
+    print('This comparison shows how much the cleaning step improves the model performance.')
 
     clean_results = evaluate_models(clean_X, clean_y)
     raw_results = evaluate_models(raw_X, raw_y)
@@ -326,6 +378,10 @@ def train_classifier(df: pd.DataFrame) -> Pipeline:
     print('\nSupervised model results:')
     print('  target = high_rating (star_rating >= 4.0)')
     print('  features = rating_count, language')
+    print('\nWhy these classifiers were chosen:')
+    print('  - Logistic Regression: a simple and interpretable baseline model.')
+    print('  - Random Forest: useful for capturing non-linear patterns and handling noisy data.')
+    print('  - Gradient Boosting: a stronger ensemble method that often improves predictive performance on structured data.')
     print('  accuracy =', f'{accuracy_score(y_test, y_pred):.3f}')
     print('\nClassification report:')
     print(classification_report(y_test, y_pred, zero_division=0))
@@ -355,5 +411,3 @@ def main() -> None:
 
 if __name__ == '__main__':
     main()
-
-
